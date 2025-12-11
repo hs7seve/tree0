@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Christmas Tree v4 - Star & Vision Fix</title>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --gold: #d4af37;
+            --glass: rgba(10, 10, 10, 0.7);
+        }
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: #000; 
+            font-family: 'Cinzel', serif;
+            color: white;
+            user-select: none;
+        }
+        
+        /* UI 容器 - 右下角 */
+        #ui-layer {
+            position: absolute;
+            width: 100%; height: 100%;
+            pointer-events: none;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-end;
+            align-items: flex-end;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+
+        /* 摄像头预览 - 左上角固定 */
+        #vision-preview-container {
+            position: absolute;
+            top: 20px; left: 20px;
+            pointer-events: none; /* 让鼠标能穿透 */
+        }
+        #webcam {
+            width: 160px; height: 120px;
+            border: 1px solid var(--gold);
+            transform: scaleX(-1); /* 镜像翻转 */
+            opacity: 0.5;
+            border-radius: 4px;
+            display: block;
+        }
+        #gesture-status {
+            margin-top: 5px;
+            font-size: 12px;
+            color: var(--gold);
+            text-shadow: 0 0 5px black;
+            background: rgba(0,0,0,0.5);
+            padding: 2px 5px;
+        }
+
+        /* 控制面板 - 右下角 */
+        .control-panel {
+            pointer-events: auto;
+            background: var(--glass);
+            border: 1px solid var(--gold);
+            padding: 20px;
+            border-radius: 8px;
+            width: 280px;
+            backdrop-filter: blur(10px);
+            box-shadow: 0 0 30px rgba(0,0,0,0.8);
+            margin-bottom: 20px;
+        }
+
+        h1 {
+            margin: 0 0 15px 0;
+            font-size: 18px;
+            color: var(--gold);
+            text-align: center;
+            border-bottom: 1px solid rgba(212, 175, 55, 0.3);
+            padding-bottom: 10px;
+            letter-spacing: 2px;
+        }
+
+        /* 滑块样式 */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+            margin: 10px 0;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px; width: 16px;
+            border-radius: 50%;
+            background: var(--gold);
+            cursor: pointer;
+            margin-top: -6px;
+            box-shadow: 0 0 10px var(--gold);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%; height: 2px; background: #555;
+        }
+
+        .btn {
+            display: block;
+            width: 100%;
+            padding: 8px;
+            margin-top: 10px;
+            background: rgba(212, 175, 55, 0.1);
+            border: 1px solid var(--gold);
+            color: var(--gold);
+            text-align: center;
+            font-family: 'Cinzel', serif;
+            cursor: pointer;
+            transition: 0.3s;
+            box-sizing: border-box;
+        }
+        .btn:hover { background: var(--gold); color: black; }
+        
+        #loader {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; z-index: 100;
+            display: flex; justify-content: center; align-items: center;
+            flex-direction: column; color: var(--gold); font-size: 20px; letter-spacing: 5px;
+            transition: opacity 1s;
+        }
+    </style>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+            "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/+esm"
+        }
+    }
+    </script>
+</head>
+<body>
+
+    <div id="loader">
+        <div>INITIALIZING...</div>
+    </div>
+
+    <div id="ui-layer">
+        <div id="vision-preview-container">
+            <video id="webcam" autoplay playsinline muted></video>
+            <div id="gesture-status">System: Initializing...</div>
+        </div>
+
+        <div class="control-panel">
+            <h1>Holiday Control</h1>
+            
+            <div style="display:flex; justify-content:space-between; font-size:10px; color:#aaa;">
+                <span>FIST (Reset)</span><span>OPEN (Explode)</span>
+            </div>
+            <input type="range" id="explode-slider" min="0" max="1" step="0.01" value="0">
+            
+            <label class="btn">
+                UPLOAD PHOTOS
+                <input type="file" id="photo-input" multiple accept="image/*" style="display:none">
+            </label>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+        // --- 全局配置 ---
+        const CONFIG = {
+            treeHeight: 35,
+            treeRadius: 13,
+            particleCount: 8000,  // 修改点：减少粒子数量 (从25000降至8000)
+            decorCount: 1200,
+            colors: [0xD00000, 0x0044AA, 0xFFD700, 0xEEEEEE],
+            bloom: { strength: 0.6, radius: 0.5, threshold: 0.7 }
+        };
+
+        const STATE = {
+            expansion: 0,       // 0 = 树, 1 = 爆炸
+            targetExpansion: 0,
+            rotationY: 0,
+            targetRotationY: 0,
+            autoRotate: true
+        };
+
+        let scene, camera, renderer, composer, controls;
+        let treeSystem, starSystem, lightSystem, topperMesh;
+        let decorations = [];
+        let photos = [];
+        let time = 0;
+
+        // --- 核心入口 ---
+        async function init() {
+            // 1. 初始化 Three.js 场景
+            initScene();
+            
+            // 2. 创建物体
+            createEnvironment();
+            createTreeStructure();
+            createDecorations();
+            createStarTopper(); // 修改点：添加树顶星星
+            
+            // 3. UI 绑定
+            setupUI();
+
+            // 4. 启动渲染循环
+            animate();
+
+            // 5. 移除 Loader
+            document.getElementById('loader').style.opacity = 0;
+            setTimeout(() => document.getElementById('loader').remove(), 1000);
+
+            // 6. 初始化视觉系统 (使用提供的参考逻辑)
+            initVision();
+        }
+
+        function initScene() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x000000);
+            scene.fog = new THREE.FogExp2(0x000000, 0.005);
+
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 10, 60);
+
+            renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            document.body.appendChild(renderer.domElement);
+
+            // 后处理 Bloom
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = CONFIG.bloom.threshold;
+            bloomPass.strength = CONFIG.bloom.strength;
+            bloomPass.radius = CONFIG.bloom.radius;
+
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // 灯光
+            scene.add(new THREE.AmbientLight(0xFFD700, 0.2));
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+            dirLight.position.set(10, 50, 20);
+            scene.add(dirLight);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 0.5;
+            controls.maxDistance = 150;
+        }
+
+        // --- 物体创建逻辑 ---
+
+        function createStarTopper() {
+            // 绘制五角星形状
+            const shape = new THREE.Shape();
+            const points = 5;
+            const outerRadius = 2.5;
+            const innerRadius = 1.2;
+
+            for (let i = 0; i < points * 2; i++) {
+                const r = (i % 2 === 0) ? outerRadius : innerRadius;
+                const a = (i / (points * 2)) * Math.PI * 2;
+                const x = Math.cos(a) * r;
+                const y = Math.sin(a) * r;
+                if (i === 0) shape.moveTo(x, y);
+                else shape.lineTo(x, y);
+            }
+            shape.closePath();
+
+            const geometry = new THREE.ExtrudeGeometry(shape, {
+                depth: 0.5, bevelEnabled: true, bevelThickness: 0.2, bevelSize: 0.1, bevelSegments: 3
+            });
+            geometry.center();
+
+            const material = new THREE.MeshStandardMaterial({
+                color: 0xFFD700, emissive: 0xFFAA00, emissiveIntensity: 0.8,
+                roughness: 0.1, metalness: 1.0
+            });
+
+            topperMesh = new THREE.Mesh(geometry, material);
+            const topY = CONFIG.treeHeight / 2 + 0.5; // 树顶位置
+            topperMesh.position.set(0, topY, 0);
+            
+            // 动画数据：垂直向上飞
+            topperMesh.userData = {
+                origin: new THREE.Vector3(0, topY, 0),
+                explodeDir: new THREE.Vector3(0, 1, 0) 
+            };
+            
+            scene.add(topperMesh);
+        }
+
+        function createEnvironment() {
+            // 背景星空
+            const geo = new THREE.BufferGeometry();
+            const pos = [];
+            for(let i=0; i<3000; i++) {
+                const r = 200 + Math.random() * 300;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(2 * Math.random() - 1);
+                pos.push(r*Math.sin(phi)*Math.cos(theta), r*Math.sin(phi)*Math.sin(theta), r*Math.cos(phi));
+            }
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+            starSystem = new THREE.Points(geo, new THREE.PointsMaterial({size: 1.0, color: 0x88CCFF, transparent: true, opacity: 0.6}));
+            scene.add(starSystem);
+        }
+
+        function createTreeStructure() {
+            // 绿色粒子层 (数量已减少)
+            const geo = new THREE.BufferGeometry();
+            const pos = [];
+            const cols = [];
+            const c1 = new THREE.Color(0x0f3b1e);
+            const c2 = new THREE.Color(0x2f6b3e);
+
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const y = Math.random() * CONFIG.treeHeight;
+                const relY = 1 - (y / CONFIG.treeHeight);
+                const r = relY * CONFIG.treeRadius * Math.pow(Math.random(), 0.5); 
+                const theta = Math.random() * Math.PI * 2;
+                
+                // 转换坐标，中心点在 0,0,0 附近
+                const px = r * Math.cos(theta);
+                const py = y - CONFIG.treeHeight/2;
+                const pz = r * Math.sin(theta);
+
+                pos.push(px, py, pz);
+                
+                const c = c1.clone().lerp(c2, Math.random());
+                cols.push(c.r, c.g, c.b);
+            }
+
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+            geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+            // 保存原始位置用于爆炸复原
+            geo.userData.originalPos = new Float32Array(pos);
+
+            const mat = new THREE.PointsMaterial({
+                size: 0.3, vertexColors: true, transparent: true, 
+                opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false
+            });
+            treeSystem = new THREE.Points(geo, mat);
+            scene.add(treeSystem);
+        }
+
+        function createDecorations() {
+            // 装饰物实例化逻辑简化为 Mesh 数组以便独立动画
+            const boxGeo = new THREE.BoxGeometry(0.6, 0.6, 0.6);
+            const sphereGeo = new THREE.SphereGeometry(0.4, 16, 16);
+            const mats = CONFIG.colors.map(c => new THREE.MeshStandardMaterial({
+                color: c, roughness: 0.1, metalness: 0.9, emissive: c, emissiveIntensity: 0.2
+            }));
+
+            for(let i=0; i<CONFIG.decorCount; i++) {
+                const mesh = new THREE.Mesh(Math.random()>0.5 ? boxGeo : sphereGeo, mats[Math.floor(Math.random()*mats.length)]);
+                
+                const y = Math.random() * CONFIG.treeHeight;
+                const relY = 1 - (y/CONFIG.treeHeight);
+                const r = relY * CONFIG.treeRadius * (0.95 + Math.random()*0.1); // 表面附近
+                const theta = Math.random() * Math.PI * 2;
+                
+                const px = r * Math.cos(theta);
+                const py = y - CONFIG.treeHeight/2;
+                const pz = r * Math.sin(theta);
+
+                mesh.position.set(px, py, pz);
+                mesh.rotation.set(Math.random()*6, Math.random()*6, 0);
+
+                // 动画数据
+                mesh.userData = {
+                    origin: new THREE.Vector3(px, py, pz),
+                    explodeDir: new THREE.Vector3(px, 0, pz).normalize().add(new THREE.Vector3(0, 0.2, 0)), // 向外并微向上
+                    rotSpeed: (Math.random()-0.5) * 0.1
+                };
+
+                scene.add(mesh);
+                decorations.push(mesh);
+            }
+        }
+
+        // --- 照片处理 ---
+        function setupUI() {
+            const slider = document.getElementById('explode-slider');
+            slider.addEventListener('input', (e) => {
+                STATE.targetExpansion = parseFloat(e.target.value);
+                STATE.autoRotate = STATE.targetExpansion < 0.05;
+                controls.autoRotate = STATE.autoRotate;
+            });
+
+            document.getElementById('photo-input').addEventListener('change', (e) => {
+                const files = e.target.files;
+                if(!files.length) return;
+                
+                // 清理旧照片
+                photos.forEach(p => scene.remove(p));
+                photos = [];
+
+                const step = CONFIG.treeHeight / files.length;
+                Array.from(files).forEach((file, i) => {
+                    const reader = new FileReader();
+                    reader.onload = (ev) => {
+                        const img = new Image();
+                        img.src = ev.target.result;
+                        img.onload = () => {
+                            createPhotoMesh(img, i, step);
+                        }
+                    };
+                    reader.readAsDataURL(file);
+                });
+            });
+        }
+
+        function createPhotoMesh(img, index, step) {
+            // 创建拍立得风格纹理
+            const cvs = document.createElement('canvas');
+            cvs.width = 300; cvs.height = 360;
+            const ctx = cvs.getContext('2d');
+            ctx.fillStyle = '#fff'; ctx.fillRect(0,0,300,360);
+            
+            // 图片适配
+            const scale = Math.min(260/img.width, 260/img.height);
+            const w = img.width * scale;
+            const h = img.height * scale;
+            ctx.drawImage(img, (300-w)/2, 20 + (260-h)/2, w, h);
+            
+            const tex = new THREE.CanvasTexture(cvs);
+            tex.colorSpace = THREE.SRGBColorSpace;
+
+            const mesh = new THREE.Mesh(
+                new THREE.PlaneGeometry(3, 3.6),
+                new THREE.MeshBasicMaterial({map: tex, side: THREE.DoubleSide})
+            );
+
+            // 螺旋位置
+            const y = (CONFIG.treeHeight/2) - (index * step);
+            const relY = 1 - ((y + CONFIG.treeHeight/2)/CONFIG.treeHeight);
+            const r = relY * CONFIG.treeRadius + 3; 
+            const theta = index * 1.0; 
+
+            const pos = new THREE.Vector3(r*Math.cos(theta), y, r*Math.sin(theta));
+            mesh.position.copy(pos);
+            mesh.lookAt(0, y, 0);
+            mesh.rotateY(Math.PI); // 正面对外
+            mesh.rotateX(-0.1);
+
+            mesh.userData = {
+                origin: pos.clone(),
+                explodeDir: new THREE.Vector3(pos.x, 0, pos.z).normalize(),
+                randomPhase: Math.random() * Math.PI
+            };
+
+            scene.add(mesh);
+            photos.push(mesh);
+        }
+
+        // --- 核心：AI 视觉逻辑 (参考你提供的代码重写) ---
+        let handLandmarker = undefined;
+        let video = undefined;
+        let lastVideoTime = -1;
+
+        async function initVision() {
+            const statusEl = document.getElementById('gesture-status');
+            
+            try {
+                // 1. 加载模型 (使用 jsdelivr 源)
+                statusEl.innerText = "System: Loading AI Model...";
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+                );
+                
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numHands: 1
+                });
+
+                // 2. 启动摄像头
+                statusEl.innerText = "System: Starting Camera...";
+                video = document.getElementById('webcam');
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 160, height: 120 } });
+                video.srcObject = stream;
+
+                // 3. 关键：等待视频数据加载完毕 (参考了你的代码逻辑)
+                await new Promise(resolve => video.onloadeddata = resolve);
+                
+                statusEl.innerText = "System: Active - Show Hand";
+                statusEl.style.color = "#00FF00";
+                
+                predictWebcam();
+
+            } catch (err) {
+                console.error(err);
+                statusEl.innerText = "System: Camera Failed (Check HTTPS)";
+                statusEl.style.color = "red";
+            }
+        }
+
+        function predictWebcam() {
+            // 循环检测
+            requestAnimationFrame(predictWebcam);
+
+            if (!handLandmarker || !video) return;
+            if (video.currentTime === lastVideoTime) return;
+            
+            lastVideoTime = video.currentTime;
+            const startTimeMs = performance.now();
+            const results = handLandmarker.detectForVideo(video, startTimeMs);
+
+            processGestures(results);
+        }
+
+        function processGestures(results) {
+            const status = document.getElementById('gesture-status');
+            const slider = document.getElementById('explode-slider');
+
+            if (results.landmarks && results.landmarks.length > 0) {
+                const hand = results.landmarks[0]; // 0-20 landmarks
+                
+                // --- 手势识别逻辑 ---
+                // 计算指尖 (8,12,16,20) 到 手腕 (0) 的平均距离
+                // 简单判断：距离大=张开，距离小=握拳
+                
+                const wrist = hand[0];
+                const tips = [8, 12, 16, 20];
+                let avgDist = 0;
+                
+                tips.forEach(idx => {
+                    const dx = hand[idx].x - wrist.x;
+                    const dy = hand[idx].y - wrist.y;
+                    avgDist += Math.sqrt(dx*dx + dy*dy);
+                });
+                avgDist /= 4;
+
+                // 阈值 (根据 normalized 坐标 0-1 调整)
+                if (avgDist > 0.35) {
+                    // 张开 -> 爆炸
+                    STATE.targetExpansion = 1.0;
+                    slider.value = 1;
+                    STATE.autoRotate = false;
+                    status.innerText = "Gesture: OPEN (Explode)";
+                } else if (avgDist < 0.20) {
+                    // 握拳 -> 聚合
+                    STATE.targetExpansion = 0.0;
+                    slider.value = 0;
+                    STATE.autoRotate = true;
+                    status.innerText = "Gesture: FIST (Reset)";
+                }
+
+                // --- 旋转控制 ---
+                // 映射手掌中心X坐标 (镜像后: 左 < 0.3, 右 > 0.7)
+                const palmX = 1 - hand[9].x; // Mirror
+                if (palmX < 0.3) {
+                    STATE.targetRotationY = -0.02; // 向左转
+                    STATE.autoRotate = false;
+                } else if (palmX > 0.7) {
+                    STATE.targetRotationY = 0.02; // 向右转
+                    STATE.autoRotate = false;
+                } else {
+                    STATE.targetRotationY = 0;
+                }
+            } else {
+                // 没有手，保持当前状态，如果不操作则缓慢归零旋转
+                STATE.targetRotationY = 0;
+                if(!STATE.autoRotate) status.innerText = "System: Active - No Hand";
+            }
+        }
+
+        // --- 动画循环 ---
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.01;
+
+            // 平滑状态过渡
+            STATE.expansion += (STATE.targetExpansion - STATE.expansion) * 0.05;
+            STATE.rotationY += (STATE.targetRotationY - STATE.rotationY) * 0.1;
+
+            // 应用旋转
+            if (Math.abs(STATE.rotationY) > 0.001) {
+                scene.rotation.y += STATE.rotationY;
+            } else if (STATE.autoRotate) {
+                scene.rotation.y += 0.002; // 自转
+            }
+
+            const exp = STATE.expansion;
+            
+            // 1. 粒子爆炸
+            if(treeSystem) {
+                const positions = treeSystem.geometry.attributes.position.array;
+                const originals = treeSystem.geometry.userData.originalPos;
+                
+                for(let i=0; i<positions.length; i+=3) {
+                    const ox = originals[i];
+                    const oy = originals[i+1];
+                    const oz = originals[i+2];
+
+                    // 爆炸方向：沿原点向外
+                    const dist = 30 * exp; 
+                    // 简单的球形/柱形扩散逻辑
+                    positions[i] = ox + (ox * exp * 1.5); 
+                    positions[i+1] = oy + (Math.sin(time + ox)*exp*5); // 悬浮感
+                    positions[i+2] = oz + (oz * exp * 1.5);
+                }
+                treeSystem.geometry.attributes.position.needsUpdate = true;
+            }
+
+            // 2. 装饰物爆炸
+            decorations.forEach(mesh => {
+                const target = mesh.userData.origin.clone().add(
+                    mesh.userData.explodeDir.clone().multiplyScalar(exp * 40)
+                );
+                if(exp > 0.01) {
+                    target.y += Math.sin(time + mesh.position.x) * exp * 2;
+                    mesh.rotation.x += mesh.userData.rotSpeed * 5;
+                    mesh.rotation.y += mesh.userData.rotSpeed * 5;
+                }
+                mesh.position.lerp(target, 0.1);
+            });
+
+            // 3. 照片爆炸
+            photos.forEach(mesh => {
+                const target = mesh.userData.origin.clone().add(
+                    mesh.userData.explodeDir.clone().multiplyScalar(exp * 50)
+                );
+                if(exp > 0.01) {
+                    target.y += Math.sin(time + mesh.userData.randomPhase) * exp * 3;
+                }
+                // 放大效果
+                const s = 1 + exp * 2.0;
+                mesh.scale.set(s, s, s);
+                mesh.position.lerp(target, 0.1);
+            });
+
+            // 4. 星星(Topper) 动画
+            if(topperMesh) {
+                topperMesh.rotation.y = time * 0.5; // 永远自转
+                const target = topperMesh.userData.origin.clone().add(
+                    topperMesh.userData.explodeDir.clone().multiplyScalar(exp * 20)
+                );
+                topperMesh.position.lerp(target, 0.1);
+            }
+
+            controls.update();
+            composer.render();
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // 启动
+        init();
+
+    </script>
+</body>
+</html>
